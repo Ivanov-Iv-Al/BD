@@ -1,0 +1,3 @@
+psql -h localhost -p 5432 -U billing_user -d telecom_billing_db
+
+docker exec -i postgres_telecom_billing psql -U billing_user -d telecom_billing_db < 03_analytics_queries.sql

@@ -1,0 +1,16 @@
+BEGIN;
+\copy tariff_plans (tariff_id, tariff_name, monthly_fee, included_minutes, included_gb, included_sms, extra_minute_price, extra_mb_price, extra_sms_price, is_archive) FROM '/docker-entrypoint-initdb.d/out/tariff_plans.csv' CSV HEADER;
+\copy roaming_zones (zone_id, zone_name, rate_multiplier) FROM '/docker-entrypoint-initdb.d/out/roaming_zones.csv' CSV HEADER;
+\copy subscribers (subscriber_id, full_name, passport_number, tariff_id, balance, status, created_at) FROM '/docker-entrypoint-initdb.d/out/subscribers.csv' CSV HEADER;
+\copy sim_cards (sim_id, subscriber_id, iccid, imsi, msisdn, sim_type, is_active, activated_at) FROM '/docker-entrypoint-initdb.d/out/sim_cards.csv' CSV HEADER;
+\copy cdr_records (cdr_id, sim_id, zone_id, service_type, target_msisdn, started_at, duration_sec, data_volume_mb, cost) FROM '/docker-entrypoint-initdb.d/out/cdr_records.csv' CSV HEADER;
+\copy transactions (transaction_id, subscriber_id, tx_type, amount, payment_method, created_at) FROM '/docker-entrypoint-initdb.d/out/transactions.csv' CSV HEADER;
+\copy invoices (invoice_id, subscriber_id, billing_period, total_minutes, total_data_mb, total_sms, total_amount, is_paid) FROM '/docker-entrypoint-initdb.d/out/invoices.csv' CSV HEADER;
+SELECT setval(pg_get_serial_sequence('tariff_plans', 'tariff_id'), COALESCE(MAX(tariff_id), 1)) FROM tariff_plans;
+SELECT setval(pg_get_serial_sequence('roaming_zones', 'zone_id'), COALESCE(MAX(zone_id), 1)) FROM roaming_zones;
+SELECT setval(pg_get_serial_sequence('subscribers', 'subscriber_id'), COALESCE(MAX(subscriber_id), 1)) FROM subscribers;
+SELECT setval(pg_get_serial_sequence('sim_cards', 'sim_id'), COALESCE(MAX(sim_id), 1)) FROM sim_cards;
+SELECT setval(pg_get_serial_sequence('cdr_records', 'cdr_id'), COALESCE(MAX(cdr_id), 1)) FROM cdr_records;
+SELECT setval(pg_get_serial_sequence('transactions', 'transaction_id'), COALESCE(MAX(transaction_id), 1)) FROM transactions;
+SELECT setval(pg_get_serial_sequence('invoices', 'invoice_id'), COALESCE(MAX(invoice_id), 1)) FROM invoices;
+COMMIT;

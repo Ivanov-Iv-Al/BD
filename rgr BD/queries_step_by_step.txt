@@ -1,0 +1,181 @@
+ЗАПРОС 1. Выручка и структура трафика по роуминговым зонам и услугам
+SELECT
+    rz.zone_name AS roaming_zone,
+    cdr.service_type,
+    COUNT(*) AS total_events,
+    ROUND(SUM(cdr.duration_sec) / 60.0, 1) AS total_minutes,
+    ROUND(SUM(cdr.data_volume_mb) / 1024.0, 2) AS total_traffic_gb,
+    SUM(cdr.cost) AS total_revenue_rub
+FROM cdr_records cdr
+JOIN roaming_zones rz ON cdr.zone_id = rz.zone_id
+GROUP BY rz.zone_name, cdr.service_type
+ORDER BY total_revenue_rub DESC;
+
+ЗАПРОС 2. Эффективность тарифных планов и расчёт среднего дохода (ARPU)
+SELECT
+    tp.tariff_name,
+    tp.monthly_fee,
+    COUNT(DISTINCT s.subscriber_id) AS total_subscribers,
+    COUNT(DISTINCT s.subscriber_id) FILTER (WHERE s.status = 'active') AS active_subscribers,
+    ROUND(AVG(s.balance), 2) AS avg_balance_rub,
+    ROUND(AVG(inv.total_amount), 2) AS arpu_rub
+FROM tariff_plans tp
+LEFT JOIN subscribers s ON tp.tariff_id = s.tariff_id
+LEFT JOIN invoices inv ON s.subscriber_id = inv.subscriber_id
+GROUP BY tp.tariff_id, tp.tariff_name, tp.monthly_fee
+ORDER BY arpu_rub DESC NULLS LAST;
+
+ЗАПРОС 3. Поиск абонентов с перерасходом пакетов минут и ГБ за последний период
+WITH latest_period AS (
+    SELECT MAX(billing_period) AS period
+    FROM invoices
+)
+SELECT
+    s.subscriber_id,
+    s.full_name,
+    tp.tariff_name,
+    inv.billing_period,
+    inv.total_minutes,
+    tp.included_minutes,
+    GREATEST(0, inv.total_minutes - tp.included_minutes) AS extra_minutes,
+    ROUND(inv.total_data_mb / 1024.0, 2) AS used_gb,
+    tp.included_gb,
+    GREATEST(0, ROUND(inv.total_data_mb / 1024.0 - tp.included_gb, 2)) AS extra_gb,
+    inv.total_amount
+FROM invoices inv
+JOIN latest_period lp ON inv.billing_period = lp.period
+JOIN subscribers s ON inv.subscriber_id = s.subscriber_id
+JOIN tariff_plans tp ON s.tariff_id = tp.tariff_id
+WHERE inv.total_minutes > tp.included_minutes
+   OR (inv.total_data_mb / 1024.0) > tp.included_gb
+ORDER BY inv.total_amount DESC
+LIMIT 20;
+
+ЗАПРОС 4. ТОП-3 самых затратных абонента внутри каждого тарифного плана
+WITH subscriber_spending AS (
+    SELECT
+        tp.tariff_name,
+        s.subscriber_id,
+        s.full_name,
+        SUM(inv.total_amount) AS total_billed_3m,
+        DENSE_RANK() OVER (
+            PARTITION BY tp.tariff_id
+            ORDER BY SUM(inv.total_amount) DESC
+        ) AS rank_in_tariff
+    FROM subscribers s
+    JOIN tariff_plans tp ON s.tariff_id = tp.tariff_id
+    JOIN invoices inv ON s.subscriber_id = inv.subscriber_id
+    GROUP BY tp.tariff_id, tp.tariff_name, s.subscriber_id, s.full_name
+)
+SELECT
+    tariff_name,
+    rank_in_tariff,
+    subscriber_id,
+    full_name,
+    total_billed_3m
+FROM subscriber_spending
+WHERE rank_in_tariff <= 3
+ORDER BY tariff_name, rank_in_tariff;
+
+ЗАПРОС 5. Динамика помесячной выручки оператора и прирост (MoM Growth)
+WITH monthly_revenue AS (
+    SELECT
+        billing_period,
+        COUNT(*) AS invoices_count,
+        SUM(total_amount) AS total_billed,
+        SUM(total_amount) FILTER (WHERE is_paid) AS collected_revenue
+    FROM invoices
+    GROUP BY billing_period
+)
+SELECT
+    billing_period,
+    invoices_count,
+    total_billed,
+    collected_revenue,
+    LAG(collected_revenue) OVER (ORDER BY billing_period) AS prev_month_revenue,
+    ROUND(
+        (collected_revenue - LAG(collected_revenue) OVER (ORDER BY billing_period))
+        / NULLIF(LAG(collected_revenue) OVER (ORDER BY billing_period), 0) * 100,
+        2
+    ) AS mom_growth_pct
+FROM monthly_revenue
+ORDER BY billing_period;
+
+ЗАПРОС 6. Анализ пиковых часов нагрузки на голосовую сеть и передачу данных
+SELECT
+    EXTRACT(HOUR FROM started_at)::INTEGER AS hour_of_day,
+    COUNT(*) FILTER (WHERE service_type = 'voice') AS voice_calls,
+    COUNT(*) FILTER (WHERE service_type = 'data') AS data_sessions,
+    ROUND(SUM(data_volume_mb) / 1024.0, 2) AS total_data_gb
+FROM cdr_records
+GROUP BY EXTRACT(HOUR FROM started_at)
+HAVING COUNT(*) > 500
+ORDER BY data_sessions DESC;
+
+ЗАПРОС 7. Анализ абонентов с несколькими SIM-картами (SIM + eSIM)
+WITH multi_sim_owners AS (
+    SELECT subscriber_id
+    FROM sim_cards
+    GROUP BY subscriber_id
+    HAVING COUNT(*) > 1
+)
+SELECT
+    s.subscriber_id,
+    s.full_name,
+    sc.msisdn,
+    sc.sim_type,
+    sc.is_active,
+    COUNT(cdr.cdr_id) AS events_count,
+    COALESCE(SUM(cdr.cost), 0.00) AS sim_charges_rub,
+    ROUND(
+        COALESCE(SUM(cdr.cost), 0) * 100.0
+        / NULLIF(SUM(SUM(cdr.cost)) OVER (PARTITION BY s.subscriber_id), 0),
+        1
+    ) AS share_of_owner_cost_pct
+FROM multi_sim_owners mso
+JOIN subscribers s ON mso.subscriber_id = s.subscriber_id
+JOIN sim_cards sc ON s.subscriber_id = sc.subscriber_id
+LEFT JOIN cdr_records cdr ON sc.sim_id = cdr.sim_id
+GROUP BY s.subscriber_id, s.full_name, sc.sim_id, sc.msisdn, sc.sim_type, sc.is_active
+ORDER BY s.subscriber_id, sim_charges_rub DESC
+LIMIT 25;
+
+ЗАПРОС 8. Статистика платёжных методов по пополнениям баланса
+SELECT
+    payment_method,
+    COUNT(*) AS tx_count,
+    SUM(amount) AS total_amount_rub,
+    ROUND(AVG(amount), 2) AS avg_check_rub,
+    MIN(amount) AS min_payment_rub,
+    MAX(amount) AS max_payment_rub
+FROM transactions
+WHERE tx_type = 'topup'
+GROUP BY payment_method
+ORDER BY total_amount_rub DESC;
+
+ЗАПРОС 9. Создание представления (VIEW) и выборка заблокированных должников
+CREATE OR REPLACE VIEW v_subscriber_billing_summary AS
+SELECT
+    s.subscriber_id,
+    s.full_name,
+    s.status AS account_status,
+    s.balance AS current_balance,
+    tp.tariff_name,
+    tp.monthly_fee,
+    COUNT(DISTINCT sc.sim_id) AS sim_count,
+    STRING_AGG(DISTINCT sc.msisdn, ', ') AS phone_numbers,
+    COALESCE(SUM(inv.total_amount) FILTER (WHERE NOT inv.is_paid), 0.00) AS unpaid_debt_rub,
+    MAX(tx.created_at) FILTER (WHERE tx.tx_type = 'topup') AS last_topup_at
+FROM subscribers s
+JOIN tariff_plans tp ON s.tariff_id = tp.tariff_id
+LEFT JOIN sim_cards sc ON s.subscriber_id = sc.subscriber_id
+LEFT JOIN invoices inv ON s.subscriber_id = inv.subscriber_id
+LEFT JOIN transactions tx ON s.subscriber_id = tx.subscriber_id
+GROUP BY s.subscriber_id, s.full_name, s.status, s.balance, tp.tariff_name, tp.monthly_fee;
+
+SELECT *
+FROM v_subscriber_billing_summary
+WHERE account_status = 'blocked'
+  AND unpaid_debt_rub > 0
+ORDER BY unpaid_debt_rub DESC
+LIMIT 15;

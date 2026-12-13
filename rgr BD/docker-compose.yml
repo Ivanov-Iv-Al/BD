@@ -1,0 +1,24 @@
+services:
+  postgres-billing:
+    image: postgres:16-alpine
+    container_name: postgres_telecom_billing
+    environment:
+      POSTGRES_DB: telecom_billing_db
+      POSTGRES_USER: billing_user
+      POSTGRES_PASSWORD: billing_password
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_billing_data:/var/lib/postgresql/data
+      - ./01_create_schema.sql:/docker-entrypoint-initdb.d/01_create_schema.sql
+      - ./02_insert_data.sql:/docker-entrypoint-initdb.d/02_insert_data.sql
+      - ./out:/docker-entrypoint-initdb.d/out
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U billing_user -d telecom_billing_db"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+volumes:
+  postgres_billing_data:
